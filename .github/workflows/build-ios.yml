@@ -1,0 +1,61 @@
+name: Build iPhone IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Tests/**'
+      - 'VisualXcodeEditor.xcodeproj/**'
+      - '.github/workflows/build-ios.yml'
+permissions:
+  contents: write
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test source engine
+        run: |
+          swiftc App/SourceEngine.swift App/Workspace.swift Tests/main.swift -o "$RUNNER_TEMP/editor-tests"
+          "$RUNNER_TEMP/editor-tests" "$RUNNER_TEMP/editor-test.zip"
+          unzip -t "$RUNNER_TEMP/editor-test.zip"
+      - name: Compile for physical iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -project VisualXcodeEditor.xcodeproj -scheme VisualXcodeEditor -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/EditorBuild" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$GITHUB_WORKSPACE/output"
+          ditto "$RUNNER_TEMP/EditorBuild/Build/Products/Release-iphoneos/VisualXcodeEditor.app" "$RUNNER_TEMP/ipa/Payload/VisualXcodeEditor.app"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$GITHUB_WORKSPACE/output/VisualXcodeEditor.ipa" Payload
+          unzip -t "$GITHUB_WORKSPACE/output/VisualXcodeEditor.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisualXcodeEditor-IPA
+          path: output/VisualXcodeEditor.ipa
+          if-no-files-found: error
+      - name: Publish versioned release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v0.1.0-build.$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" output/VisualXcodeEditor.ipa --clobber
+          else
+            gh release create "$tag" output/VisualXcodeEditor.ipa --target "$GITHUB_SHA" --title "Visual Xcode Editor $tag" --notes "Development build for iOS 17+. Unsigned IPA; sign before installing." --latest
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Xcode-build-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
